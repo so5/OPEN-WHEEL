@@ -1,10 +1,10 @@
 /* global console, process */
-// fail if the coverage of a pull request is lower than that of its base. The tests of the base are not run again:
+// fail if the tests of a pull request leave more lines or branches unrun than those of its base. The tests of the base are not run again:
 // the result of the base which storeCoverage.sh kept in the branch coverage-data is used, or that of its newest
 // ancestor which has one
 // usage: node .github/scripts/coverageGate.mjs <coverage-summary.json of the pull request> <directory in coverage-data>
-// set ALLOW_DECREASE=true to report a decrease without failing
-// set MAX_DECREASE=<percentage points> to accept a decrease up to it (for a coverage which varies from run to run)
+// set ALLOW_DECREASE=true to report an increase without failing
+// set MAX_INCREASE=<number> to accept an increase up to it (for a coverage which varies from run to run)
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
@@ -13,28 +13,35 @@ const metrics = ["lines", "branches"];
 const dataBranch = "coverage-data";
 
 /**
- * compare the total coverage of the base and of the pull request
+ * number of the lines or branches which the tests did not run
+ * @param {object} summary - istanbul json-summary (only "total" is used)
+ * @param {string} name - "lines" or "branches"
+ * @returns {number} - total - covered
+ */
+const uncovered = (summary, name) => {
+  const { total, covered } = summary.total?.[name] ?? {};
+  if (!Number.isInteger(total) || !Number.isInteger(covered)) {
+    throw new TypeError(`no numbers for the coverage of ${name}: total=${total}, covered=${covered}`);
+  }
+  return total - covered;
+};
+
+/**
+ * compare the numbers of the lines and branches which the tests did not run. A percentage is not compared:
+ * it drops when code run by the tests is deleted, even though nothing becomes untested
  * @param {object} base - istanbul json-summary of the base (only "total" is used)
  * @param {object} head - istanbul json-summary of the pull request
- * @param {number} maxDecrease - decrease in percentage points which is accepted
- * @returns {{rows: object[], decreased: string[]}} - percentage of each metric and the metrics which decreased
+ * @param {number} maxIncrease - increase of each number which is accepted
+ * @returns {{rows: object[], increased: string[]}} - numbers of each metric and the metrics whose number increased
  */
-export const compareCoverage = (base, head, maxDecrease = 0) => {
+export const compareCoverage = (base, head, maxIncrease = 0) => {
   const rows = metrics.map((name) => {
-    const [before, after] = [base, head].map((summary) => {
-      const pct = summary.total?.[name]?.pct;
-      if (typeof pct !== "number") {
-        throw new TypeError(`no number for the coverage of ${name}: ${pct}`);
-      }
-      return pct;
-    });
-    return { name, before, after };
+    return { name, before: uncovered(base, name), after: uncovered(head, name), pct: head.total[name].pct };
   });
   return {
     rows,
-    decreased: rows.filter((e) => {
-      // compared in 1/100 points, so that 0.1 + 0.2 is not a problem
-      return Math.round(e.before * 100) - Math.round(e.after * 100) > Math.round(maxDecrease * 100);
+    increased: rows.filter((e) => {
+      return e.after - e.before > maxIncrease;
     }).map((e) => {
       return e.name;
     }),
@@ -86,29 +93,29 @@ const main = async (headFile, dir) => {
     console.log(`::warning::nothing to compare with: no stored coverage of ${dir} for the ${shas.length} newest commits of the base`);
     return;
   }
-  const maxDecrease = Number(process.env.MAX_DECREASE || 0);
-  if (!(maxDecrease >= 0)) {
-    throw new TypeError(`MAX_DECREASE must be a number of percentage points: ${process.env.MAX_DECREASE}`);
+  const maxIncrease = Number(process.env.MAX_INCREASE || 0);
+  if (!Number.isInteger(maxIncrease) || maxIncrease < 0) {
+    throw new TypeError(`MAX_INCREASE must be a number of lines or branches: ${process.env.MAX_INCREASE}`);
   }
-  const { rows, decreased } = compareCoverage(found.summary, JSON.parse(fs.readFileSync(headFile, "utf8")),
-    maxDecrease);
+  const { rows, increased } = compareCoverage(found.summary, JSON.parse(fs.readFileSync(headFile, "utf8")),
+    maxIncrease);
   const report = [
-    `### coverage (${dir})`,
-    `| | base (${found.sha.slice(0, 8)}) | pull request |`,
-    "|---|---|---|",
+    `### lines and branches which the tests did not run (${dir})`,
+    `| | base (${found.sha.slice(0, 8)}) | pull request | coverage of the pull request |`,
+    "|---|---|---|---|",
     ...rows.map((e) => {
-      return `| ${e.name} | ${e.before}% | ${e.after}% |`;
+      return `| ${e.name} | ${e.before} | ${e.after} | ${e.pct}% |`;
     }),
-    ...(maxDecrease > 0 ? ["", `a decrease up to ${maxDecrease} points is accepted`] : []),
+    ...(maxIncrease > 0 ? ["", `an increase up to ${maxIncrease} is accepted`] : []),
   ].join("\n");
   console.log(report);
   if (process.env.GITHUB_STEP_SUMMARY) {
     fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${report}\n`);
   }
-  if (decreased.length === 0) {
+  if (increased.length === 0) {
     return;
   }
-  const message = `the coverage of ${dir} (${decreased.join(" and ")}) decreased`;
+  const message = `the tests of ${dir} leave more ${increased.join(" and ")} unrun than those of the base`;
   if (process.env.ALLOW_DECREASE === "true") {
     console.log(`::warning::${message} (allowed by the label coverage-decrease-ok of the pull request)`);
     return;
