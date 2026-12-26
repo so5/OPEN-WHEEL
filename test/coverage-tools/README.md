@@ -1,4 +1,4 @@
-# E2E テストのコードカバレッジ
+# テストのコードカバレッジ
 
 E2E テストが、クライアントとサーバのどのコードを実行したかを計測します。通常のビルドとテストには影響しません(計測するときだけ有効になります)。
 
@@ -18,8 +18,19 @@ npm run test:e2e:coverage -- --spec cypress/e2e/home.cy.js   # 一部のテス�
 - `test:e2e` と同じく、実際の WHEEL のコンテナとテスト用のリモートホストを起動し、Cypress を実行し、最後にコンテナを止めます。
 - 結果は `coverage-output/report/index.html`(ファイルごとの表示)、`coverage-final.json`(全データ)、`coverage-summary.json`(ファイルごとの割合)です。
 - 集計だけをやり直す: `node coverage-tools/report.js coverage-output`
+- モックを使うテスト(CI と同じ `test:e2e:mock:run:sequential`)で計測するときは、`COMPOSE_FILE=compose.yml:compose.coverage.yml` を付けてコンテナを起動し、`CYPRESS_COVERAGE=true` を付けてテストを実行した後、コンテナを止める前に `bash coverage-tools/collect.sh` を実行します。
+
+## CI
+main への PR では、`.github/workflows/ci.yml` が、サーバのユニットテスト(Linux、c8)と、モックを使う E2E テストのカバレッジを測ります。どちらかの lines か branches が base より下がっていたら、そのジョブが失敗します(`.github/scripts/coverageGate.mjs`)。
+- base のテストは再実行しません。PR が main にマージされると、`coverage_store.yml` が、その PR の CI で測った値を `coverage-data` ブランチに保存します(`server-ut/<コミット>.json`、`e2e/<コミット>.json`)。PR は、base かその祖先のうち、値が保存されている最も新しいコミットと比べます。`coverage-data` ブランチがまだ無いときや、値が見つからないときは、警告を出して通します。
+- 値を保存するのは、PR の内容がマージコミットと同じ(PR が main の最新に追従していた)場合だけです。
+- E2E のサーバ側のカバレッジは、非同期の処理のために実行ごとに少し揺れるため、0.1 ポイントまでの低下は許容します(`run_cypress.yml` の `MAX_DECREASE`)。
+- 低下を認めるときは、PR に `coverage-decrease-ok` ラベルを付けて、失敗したジョブを再実行します。
+- マージの可否は `ci-ok` ジョブだけで判断します(リポジトリの ruleset で required status check に指定します)。`ci-ok` は、すべてのジョブが成功したときだけ成功します。
+- 計測したレポート(HTML)は、CI の artifact `coverage-e2e-report` から取得できます。
 
 ## 注意
 - 計測用のイメージ(`wheel_e2e_test_coverage`)は、通常のイメージ(`wheel_e2e_test`)とは別に作られます。
 - 一度も読み込まれなかったファイルは、レポートに出てきません(0% として表示されるのではなく、一覧に載りません)。
 - 実行回数は、同じ画面を複数のテストで使う場合に重複して数えられることがあります。実行されたかどうか(0 か 1 以上か)で判断してください。
+- サーバのユニットテストのカバレッジは `npm run testCoverage -w server`(テスト用のリモートホストの準備も含む)で測れます。結果は `server/coverage/` に出力されます(設定は `server/.c8rc.json`)。
