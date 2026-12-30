@@ -291,19 +291,20 @@ describe("project Controller handler UT", function () {
 
     it("should stop the rest of the project as for a failed task", async ()=>{
       //a task becomes unknown when its job state can not be checked. Report the running task as
-      //unknown, as executerManager does, through the event emitter of the run
+      //unknown, as executerManager does, through the event emitter of the run.
+      //the listener is attached when the emitter is registered; polling for the emitter can
+      //miss the dispatch of the task on a busy machine
       const reported = new Promise((resolve)=>{
-        const timer = setInterval(()=>{
-          const ee = eventEmitters.get(projectRootDir);
-          if (!ee) {
-            return;
+        const originalSet = eventEmitters.set.bind(eventEmitters);
+        sinon.stub(eventEmitters, "set").callsFake((key, ee)=>{
+          if (key === projectRootDir) {
+            ee.once("taskDispatched", (task)=>{
+              ee.emit("taskStateChanged", { ...task, state: "unknown", ignoreFailure: false });
+              resolve();
+            });
           }
-          clearInterval(timer);
-          ee.once("taskDispatched", (task)=>{
-            ee.emit("taskStateChanged", { ...task, state: "unknown", ignoreFailure: false });
-            resolve();
-          });
-        }, 10);
+          return originalSet(key, ee);
+        });
       });
       const start = Date.now();
       await new Promise((resolve)=>{
